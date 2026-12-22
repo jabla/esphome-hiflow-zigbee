@@ -6,8 +6,6 @@
 #include <cinttypes>
 #include <cmath>
 
-#include "driver/rmt_encoder.h"
-#include "driver/rmt_tx.h"
 #include "esp_clk_tree.h"
 #include "esp_private/esp_gpio_reserve.h"
 #include "esphome/core/log.h"
@@ -25,50 +23,6 @@ PanelState &panel_state() {
   return state;
 }
 }  // namespace detail
-
-void set_status_led(uint8_t gpio, uint8_t r, uint8_t g, uint8_t b) {
-  static rmt_channel_handle_t channel = nullptr;
-  static rmt_encoder_handle_t encoder = nullptr;
-  if (channel == nullptr) {
-    rmt_tx_channel_config_t config = {};
-    config.gpio_num = (gpio_num_t) gpio;
-    config.clk_src = RMT_CLK_SRC_DEFAULT;
-    config.resolution_hz = 10000000;  // 0.1 us ticks
-    config.mem_block_symbols = 48;
-    config.trans_queue_depth = 1;
-    if (rmt_new_tx_channel(&config, &channel) != ESP_OK) {
-      ESP_LOGE(TAG, "No RMT channel for the LED");
-      channel = nullptr;
-      return;
-    }
-    // WS2812: a 0 is 0.4 us high + 0.9 us low, a 1 is 0.8 us high + 0.5 us low.
-    rmt_bytes_encoder_config_t bits = {};
-    bits.bit0.duration0 = 4;
-    bits.bit0.level0 = 1;
-    bits.bit0.duration1 = 9;
-    bits.bit0.level1 = 0;
-    bits.bit1.duration0 = 8;
-    bits.bit1.level0 = 1;
-    bits.bit1.duration1 = 5;
-    bits.bit1.level1 = 0;
-    bits.flags.msb_first = 1;
-    if (rmt_new_bytes_encoder(&bits, &encoder) != ESP_OK) {
-      ESP_LOGE(TAG, "No RMT encoder for the LED");
-      rmt_del_channel(channel);
-      channel = nullptr;
-      return;
-    }
-  }
-  const uint8_t frame[3] = {r, g, b};
-  rmt_transmit_config_t transmit = {};
-  if (rmt_enable(channel) != ESP_OK)
-    return;
-  // The 24 bits take about 30 us. The bound keeps a stuck transfer from
-  // holding the main loop.
-  if (rmt_transmit(channel, encoder, frame, sizeof(frame), &transmit) == ESP_OK)
-    rmt_tx_wait_all_done(channel, 5);
-  rmt_disable(channel);
-}
 
 void BacklightOutput::setup() {
   // Dark until the first level arrives.

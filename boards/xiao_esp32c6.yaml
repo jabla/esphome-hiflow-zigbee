@@ -15,9 +15,11 @@ esp32:
   variant: esp32c6
   # Half the default 160 MHz: the bridge mostly waits for the radio, and the
   # chip runs much cooler.
-  cpu_frequency: 80MHZ
+  cpu_frequency: ${cpu_frequency}
 
 substitutions:
+  # Also power_management's min_frequency.
+  cpu_frequency: 80MHz
   # Zigbee OTA image type of this board ("HX"), see zigbee_ota: in hiflow-zb.yaml.
   ota_image_type: "0x4858"
   # Sleepy end device (zigbee: in hiflow-zb.yaml), on unless hiflow_secrets.yaml says

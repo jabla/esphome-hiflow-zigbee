@@ -1,7 +1,7 @@
 #pragma once
 
-// Power saving for ESPHome's zigbee component on the ESP32-C6; see __init__.py
-// for the whole picture.
+// Power saving for ESPHome's zigbee component on the ESP32-C6 and
+// ESP32-H2; see __init__.py for the whole picture.
 
 #include "esphome/core/defines.h"
 
@@ -26,7 +26,6 @@ class ZigbeePower : public Component {
   void set_poll_interval(uint32_t ms) { this->poll_interval_ms_ = ms; }
   void set_awake_after_boot(uint32_t ms) { this->awake_after_boot_ms_ = ms; }
   void set_awake_on_usb(bool awake) { this->awake_on_usb_ = awake; }
-  void set_loop_interval(uint32_t ms) { this->loop_interval_ms_ = ms; }
   void set_request_poll_window(uint32_t ms) { this->request_poll_window_ms_ = ms; }
   void set_binding_table_size(uint8_t size) { this->binding_table_size_ = size; }
   void set_wake_button(InternalGPIOPin *pin) { this->button_pin_ = pin; }
@@ -36,12 +35,12 @@ class ZigbeePower : public Component {
   void setup() override;
   void loop() override;
   void dump_config() override;
-  // Before ZigbeeComponent::setup() (DATA), which sets the stack up and starts
+  // Before ZigbeeComponent::setup() (WIFI), which sets the stack up and starts
   // the Zigbee task: phy_guard and the join record must be ready by then, see
   // attach_to_stack().
   float get_setup_priority() const override { return setup_priority::BUS; }
 
-  /// Adds our signal handler, the poll interval and the request hook to the
+  /// Adds our signal handler, the binding table size and the request hook to the
   /// stack. The ezb_app_signal_add_handler() wrapper calls it right before
   /// ESPHome's handler goes in (see zigbee_power.cpp).
   static void attach_to_stack();
@@ -63,7 +62,6 @@ class ZigbeePower : public Component {
   float chip_temperature();
   uint32_t pd_blockers() const;
   uint32_t poll_interval_ms() const { return this->poll_interval_ms_; }
-  uint32_t loop_interval_ms() const { return this->loop_interval_ms_; }
   uint32_t request_poll_window_ms() const { return this->request_poll_window_ms_; }
 
  protected:
@@ -80,7 +78,6 @@ class ZigbeePower : public Component {
   bool tsens_failed_{false};
   uint32_t awake_after_boot_ms_{0};
   bool awake_on_usb_{false};
-  uint32_t loop_interval_ms_{0};  // 0 = ESPHome's own
   uint32_t request_poll_window_ms_{0};  // 0 = no fast poll after a request
   uint8_t binding_table_size_{0};       // 0 = the stack's own (16)
 

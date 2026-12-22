@@ -32,8 +32,7 @@ namespace zigbee_ota {
 
 static const char *const TAG = "zigbee_ota";
 
-// 2.0.4 panics when the client finishes an upgrade. ESPHome 2026.11, the
-// components' minimum, asks for 2.0.5.
+// Older ones panic when the client finishes an upgrade.
 #if ESP_ZIGBEE_VER_MAJOR * 10000 + ESP_ZIGBEE_VER_MINOR * 100 + ESP_ZIGBEE_VER_PATCH < 20005
 #error "zigbee_ota needs esp-zigbee-lib 2.0.5 or newer"
 #endif
@@ -84,62 +83,6 @@ static const uint32_t STALL_MS = 60000;
 static const uint32_t LOCK_RETRY_MS = 100;
 
 static ZigbeeOta *global_ota = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
-/// Tag type that routes ZigbeeComponent::add_attr() to the specialization
-/// below, the one place with access to the device descriptor. It carries the
-/// cluster's settings.
-struct OtaClientCluster {
-  uint16_t manufacturer_code;
-  uint16_t image_type;
-  uint32_t file_version;
-};
-
-}  // namespace zigbee_ota
-
-namespace zigbee {
-
-// ZigbeeComponent keeps its device descriptor protected and is final. The
-// public add_attr<T>() forwards to the member template add_attr_<T>(); an
-// explicit specialization of that member for our own tag type is a member
-// function and may use dev_desc_. If ESPHome changes the signature, this stops
-// compiling instead of misbehaving.
-template<>
-void ZigbeeComponent::add_attr_<zigbee_ota::OtaClientCluster>(ZigbeeAttribute * /*attr*/, uint8_t endpoint_id,
-                                                               uint16_t /*cluster_id*/, uint8_t /*role*/,
-                                                               uint16_t /*attr_id*/,
-                                                               zigbee_ota::OtaClientCluster *cfg) {
-  ezb_af_ep_desc_t ep_desc = ezb_af_device_get_endpoint_desc(this->dev_desc_, endpoint_id);
-  if (ep_desc == NULL) {
-    ESP_LOGE(zigbee_ota::TAG, "endpoint %u does not exist", endpoint_id);
-    return;
-  }
-  ezb_zcl_ota_upgrade_cluster_client_config_t client_cfg = {
-      .upgrade_server_id = EZB_ZCL_OTA_UPGRADE_UPGRADE_SERVER_ID_DEFAULT_VALUE,
-      .file_offset = 0,
-      .image_upgrade_status = EZB_ZCL_OTA_UPGRADE_IMAGE_UPGRADE_STATUS_DEFAULT_VALUE,
-      .manufacturer_id = cfg->manufacturer_code,
-      .image_type_id = cfg->image_type,
-  };
-  ezb_zcl_cluster_desc_t cluster = ezb_zcl_ota_upgrade_create_cluster_desc(&client_cfg, EZB_ZCL_CLUSTER_CLIENT);
-  if (cluster == NULL) {
-    ESP_LOGE(zigbee_ota::TAG, "could not create the OTA Upgrade client cluster");
-    return;
-  }
-  ezb_zcl_ota_upgrade_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_OTA_UPGRADE_CURRENT_FILE_VERSION_ID,
-                                            &cfg->file_version);
-  if (ezb_af_endpoint_add_cluster_desc(ep_desc, cluster) != EZB_ERR_NONE)
-    ESP_LOGE(zigbee_ota::TAG, "could not add the OTA Upgrade client cluster to endpoint %u", endpoint_id);
-}
-
-}  // namespace zigbee
-
-namespace zigbee_ota {
-
-void ZigbeeOta::add_cluster() {
-  OtaClientCluster cfg{this->manufacturer_code_, this->image_type_, this->file_version_};
-  this->zb_->add_attr<OtaClientCluster>(this->endpoint_, EZB_ZCL_CLUSTER_ID_OTA_UPGRADE, EZB_ZCL_CLUSTER_CLIENT,
-                                        EZB_ZCL_ATTR_OTA_UPGRADE_CURRENT_FILE_VERSION_ID, 0, cfg);
-}
 
 void ZigbeeOta::setup() {
   global_ota = this;

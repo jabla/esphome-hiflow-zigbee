@@ -30,6 +30,5 @@ async def to_code(config):
     pin = await cg.gpio_pin_expression(config[CONF_PIN])
     cg.add(var.set_pin(pin))
     cg.add(var.set_frequency(int(config[CONF_FREQUENCY])))
-    # set_status_led() uses the RMT driver, which ESPHome leaves out of the
-    # build unless a component asks for it.
-    include_builtin_idf_component("esp_driver_rmt")
+    # ESPHome leaves the driver out by default.
+    include_builtin_idf_component("esp_driver_ledc")

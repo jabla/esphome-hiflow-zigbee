@@ -1,8 +1,8 @@
 /*
- * hiflow_crypto_mbedtls.c — mbedTLS backend (ESP-IDF target firmware).
+ * hiflow_crypto_mbedtls.c — PSA Crypto backend (ESP-IDF target firmware).
  *
  * Build with: -DHIFLOW_CRYPTO_BACKEND_MBEDTLS
- * Requires mbedtls component (bundled with ESP-IDF): aes.h, gcm.h, sha256.h.
+ * ESP-IDF calls psa_crypto_init() at startup.
  *
  * This file is intentionally NOT compiled during host tests, but implements
  * the exact same hiflow_crypto.h contract as the OpenSSL backend so the frame
@@ -12,25 +12,75 @@
 
 #include "hiflow_crypto.h"
 
-#include <mbedtls/aes.h>
-#include <mbedtls/gcm.h>
-#include <mbedtls/sha256.h>
+#include <string.h>
+
+#include <psa/crypto.h>
+
+#define AES_BLOCK 16u
 
 int hiflow_crypto_sha256(const uint8_t *in, size_t len,
                          uint8_t out[HIFLOW_CRYPTO_SHA256_LEN])
 {
-    mbedtls_sha256_context ctx;
-    int rc;
+    size_t n;
 
-    mbedtls_sha256_init(&ctx);
-    rc = mbedtls_sha256_starts(&ctx, 0); /* 0 = SHA-256 (not SHA-224) */
-    if (rc == 0)
-        rc = mbedtls_sha256_update(&ctx, in, len);
-    if (rc == 0)
-        rc = mbedtls_sha256_finish(&ctx, out);
-    mbedtls_sha256_free(&ctx);
+    return (psa_hash_compute(PSA_ALG_SHA_256, in, len, out,
+                             HIFLOW_CRYPTO_SHA256_LEN, &n) == PSA_SUCCESS &&
+            n == HIFLOW_CRYPTO_SHA256_LEN)
+               ? HIFLOW_CRYPTO_OK
+               : HIFLOW_CRYPTO_FAIL;
+}
 
-    return (rc == 0) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
+/* Volatile key, the caller destroys it. */
+static psa_status_t import_aes128(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
+                                  psa_key_usage_t usage, psa_algorithm_t alg,
+                                  psa_key_id_t *id)
+{
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+
+    psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attr, 128);
+    psa_set_key_usage_flags(&attr, usage);
+    psa_set_key_algorithm(&attr, alg);
+    return psa_import_key(&attr, key, HIFLOW_CRYPTO_KEY_LEN, id);
+}
+
+static int aes128_cbc(int encrypt, const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
+                      const uint8_t iv[HIFLOW_CRYPTO_IV_LEN],
+                      const uint8_t *in, size_t len, uint8_t *out)
+{
+    psa_cipher_operation_t op = PSA_CIPHER_OPERATION_INIT;
+    psa_key_id_t id;
+    psa_status_t st;
+    uint8_t block[AES_BLOCK];
+    size_t done = 0, n;
+
+    if (len == 0 || (len % AES_BLOCK) != 0)
+        return HIFLOW_CRYPTO_FAIL;
+    st = import_aes128(key, encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT,
+                       PSA_ALG_CBC_NO_PADDING, &id);
+    if (st != PSA_SUCCESS)
+        return HIFLOW_CRYPTO_FAIL;
+
+    st = encrypt ? psa_cipher_encrypt_setup(&op, id, PSA_ALG_CBC_NO_PADDING)
+                 : psa_cipher_decrypt_setup(&op, id, PSA_ALG_CBC_NO_PADDING);
+    if (st == PSA_SUCCESS)
+        st = psa_cipher_set_iv(&op, iv, HIFLOW_CRYPTO_IV_LEN);
+    /* in and out may alias, ESP-IDF's PSA takes no overlapping buffers
+     * (MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS): copy block by block. */
+    for (size_t i = 0; st == PSA_SUCCESS && i < len; i += AES_BLOCK) {
+        memcpy(block, in + i, AES_BLOCK);
+        st = psa_cipher_update(&op, block, AES_BLOCK, out + done, len - done, &n);
+        if (st == PSA_SUCCESS)
+            done += n;
+    }
+    if (st == PSA_SUCCESS)
+        st = psa_cipher_finish(&op, out + done, len - done, &n);
+    if (st == PSA_SUCCESS)
+        done += n;
+    psa_cipher_abort(&op);
+    psa_destroy_key(id);
+
+    return (st == PSA_SUCCESS && done == len) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
 }
 
 int hiflow_crypto_aes128_cbc_encrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
@@ -38,23 +88,7 @@ int hiflow_crypto_aes128_cbc_encrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
                                      const uint8_t *in, size_t len,
                                      uint8_t *out)
 {
-    mbedtls_aes_context aes;
-    uint8_t iv_copy[HIFLOW_CRYPTO_IV_LEN];
-    int rc;
-
-    if (len == 0 || (len % 16u) != 0)
-        return HIFLOW_CRYPTO_FAIL;
-    for (size_t i = 0; i < HIFLOW_CRYPTO_IV_LEN; i++)
-        iv_copy[i] = iv[i];
-
-    mbedtls_aes_init(&aes);
-    rc = mbedtls_aes_setkey_enc(&aes, key, 128);
-    if (rc == 0)
-        rc = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, len, iv_copy,
-                                   in, out);
-    mbedtls_aes_free(&aes);
-
-    return (rc == 0) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
+    return aes128_cbc(1, key, iv, in, len, out);
 }
 
 int hiflow_crypto_aes128_cbc_decrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
@@ -62,25 +96,10 @@ int hiflow_crypto_aes128_cbc_decrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
                                      const uint8_t *in, size_t len,
                                      uint8_t *out)
 {
-    mbedtls_aes_context aes;
-    uint8_t iv_copy[HIFLOW_CRYPTO_IV_LEN];
-    int rc;
-
-    if (len == 0 || (len % 16u) != 0)
-        return HIFLOW_CRYPTO_FAIL;
-    for (size_t i = 0; i < HIFLOW_CRYPTO_IV_LEN; i++)
-        iv_copy[i] = iv[i];
-
-    mbedtls_aes_init(&aes);
-    rc = mbedtls_aes_setkey_dec(&aes, key, 128);
-    if (rc == 0)
-        rc = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, len, iv_copy,
-                                   in, out);
-    mbedtls_aes_free(&aes);
-
-    return (rc == 0) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
+    return aes128_cbc(0, key, iv, in, len, out);
 }
 
+/* Multi-part: the tag has its own buffer. */
 int hiflow_crypto_aes128_gcm_encrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
                                      const uint8_t nonce[HIFLOW_CRYPTO_NONCE_LEN],
                                      const uint8_t *aad, size_t aad_len,
@@ -88,18 +107,31 @@ int hiflow_crypto_aes128_gcm_encrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
                                      uint8_t *out,
                                      uint8_t tag[HIFLOW_CRYPTO_TAG_LEN])
 {
-    mbedtls_gcm_context ctx;
-    int rc;
+    psa_aead_operation_t op = PSA_AEAD_OPERATION_INIT;
+    psa_key_id_t id;
+    psa_status_t st;
+    size_t n = 0, rest = 0, tag_len = 0;
 
-    mbedtls_gcm_init(&ctx);
-    rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128);
-    if (rc == 0)
-        rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, len, nonce,
-                                       HIFLOW_CRYPTO_NONCE_LEN, aad, aad_len,
-                                       in, out, HIFLOW_CRYPTO_TAG_LEN, tag);
-    mbedtls_gcm_free(&ctx);
+    st = import_aes128(key, PSA_KEY_USAGE_ENCRYPT, PSA_ALG_GCM, &id);
+    if (st != PSA_SUCCESS)
+        return HIFLOW_CRYPTO_FAIL;
 
-    return (rc == 0) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
+    st = psa_aead_encrypt_setup(&op, id, PSA_ALG_GCM);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_set_nonce(&op, nonce, HIFLOW_CRYPTO_NONCE_LEN);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_update_ad(&op, aad, aad_len);
+    if (st == PSA_SUCCESS && len)  /* the ESP driver refuses an empty update with NULL */
+        st = psa_aead_update(&op, in, len, out, len, &n);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_finish(&op, out + n, len - n, &rest, tag,
+                             HIFLOW_CRYPTO_TAG_LEN, &tag_len);
+    psa_aead_abort(&op);
+    psa_destroy_key(id);
+
+    return (st == PSA_SUCCESS && n + rest == len && tag_len == HIFLOW_CRYPTO_TAG_LEN)
+               ? HIFLOW_CRYPTO_OK
+               : HIFLOW_CRYPTO_FAIL;
 }
 
 int hiflow_crypto_aes128_gcm_decrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
@@ -109,18 +141,29 @@ int hiflow_crypto_aes128_gcm_decrypt(const uint8_t key[HIFLOW_CRYPTO_KEY_LEN],
                                      const uint8_t tag[HIFLOW_CRYPTO_TAG_LEN],
                                      uint8_t *out)
 {
-    mbedtls_gcm_context ctx;
-    int rc;
+    psa_aead_operation_t op = PSA_AEAD_OPERATION_INIT;
+    psa_key_id_t id;
+    psa_status_t st;
+    size_t n = 0, rest = 0;
 
-    mbedtls_gcm_init(&ctx);
-    rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128);
-    if (rc == 0)
-        rc = mbedtls_gcm_auth_decrypt(&ctx, len, nonce,
-                                      HIFLOW_CRYPTO_NONCE_LEN, aad, aad_len,
-                                      tag, HIFLOW_CRYPTO_TAG_LEN, in, out);
-    mbedtls_gcm_free(&ctx);
+    st = import_aes128(key, PSA_KEY_USAGE_DECRYPT, PSA_ALG_GCM, &id);
+    if (st != PSA_SUCCESS)
+        return HIFLOW_CRYPTO_FAIL;
 
-    return (rc == 0) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
+    st = psa_aead_decrypt_setup(&op, id, PSA_ALG_GCM);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_set_nonce(&op, nonce, HIFLOW_CRYPTO_NONCE_LEN);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_update_ad(&op, aad, aad_len);
+    if (st == PSA_SUCCESS && len)  /* the ESP driver refuses an empty update with NULL */
+        st = psa_aead_update(&op, in, len, out, len, &n);
+    if (st == PSA_SUCCESS)
+        st = psa_aead_verify(&op, out + n, len - n, &rest, tag,
+                             HIFLOW_CRYPTO_TAG_LEN);
+    psa_aead_abort(&op);
+    psa_destroy_key(id);
+
+    return (st == PSA_SUCCESS && n + rest == len) ? HIFLOW_CRYPTO_OK : HIFLOW_CRYPTO_FAIL;
 }
 
 #endif /* HIFLOW_CRYPTO_BACKEND_MBEDTLS */

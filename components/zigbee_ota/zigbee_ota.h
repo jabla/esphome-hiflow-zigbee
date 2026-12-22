@@ -34,11 +34,6 @@ class ZigbeeOta : public Component {
   void set_file_version(uint32_t version) { this->file_version_ = version; }
   void set_tx_power(int8_t dbm) { this->tx_power_ = dbm; }
 
-  /// Adds the OTA Upgrade client cluster to the endpoint. Runs from the
-  /// generated setup code, after the zigbee codegen created the endpoint and
-  /// before the Zigbee task registers the device.
-  void add_cluster();
-
   void setup() override;
   void loop() override;
   void dump_config() override;

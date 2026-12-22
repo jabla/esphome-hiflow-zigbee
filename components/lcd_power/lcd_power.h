@@ -82,13 +82,6 @@ struct PanelState {
 PanelState &panel_state();
 }  // namespace detail
 
-/// Sets a single WS2812-type RGB LED (bytes sent in R, G, B order). The LED
-/// keeps its colour without a signal, so the RMT channel is enabled only for
-/// the frame: ESPHome's esp32_rmt_led_strip keeps it enabled, and an enabled
-/// RMT channel holds a CPU_FREQ_MAX lock that keeps the chip out of light
-/// sleep for good. The first call sets the pin up; later calls keep it.
-void set_status_led(uint8_t gpio, uint8_t r, uint8_t g, uint8_t b);
-
 /// Puts the panel into its sleep mode (a few uA, the frame memory kept and
 /// still writable) or wakes it. The ST7789 wants 120 ms between the two
 /// commands. A change that comes sooner goes out from a timer once they have
@@ -107,10 +100,6 @@ template<typename Display> void set_panel_sleep(Display *display, bool sleep) {
     // sends what was asked for last, or nothing if the panel is in that mode.
     App.scheduler.set_timeout(&panel, static_cast<uint32_t>(PANEL_SLEEP_GAP_MS - since),
                               [display]() { set_panel_sleep(display, detail::panel_state().wanted); });
-    // ESPHome 2026.10 sees a timer set from a component's loop(), such as a
-    // button's on_press, only at its next scheduler run: up to a loop interval
-    // later. The wake makes that the next pass. 2026.11 no longer needs it.
-    App.wake_loop_threadsafe();
     return;
   }
   detail::PanelAccess<Display>::command(display, sleep ? PANEL_SLPIN : PANEL_SLPOUT);

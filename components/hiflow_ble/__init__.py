@@ -294,10 +294,9 @@ def _night_options(config):
     return config
 
 
-# The bridge is built and tested on ESPHome 2026.11 and newer only.
 CONFIG_SCHEMA = cv.All(
     CONFIG_SCHEMA,
-    cv.require_esphome_version(2026, 11, 0),
+    cv.require_esphome_version(2026, 12, 0),
     _night_options,
     _control_entities,
     _time_hint,
@@ -471,13 +470,13 @@ async def to_code(config):
 POWER_LIMIT_ATTRIBUTES = (
     # ApplicationType: group Analog Output (0x01), type Percentage (0x04),
     # index 0xFFFF (vendor defined)
-    (0x0100, cg.uint32, 0x0104FFFF),
+    (0x0100, cg.uint32, "EZB_ZCL_ATTR_TYPE_UINT32", 0x0104FFFF),
 )
 
 
 @coroutine_with_priority(CoroPriority.LATE)
 async def _add_power_limit_range(zb):
-    for attr_id, c_type, value in POWER_LIMIT_ATTRIBUTES:
+    for attr_id, c_type, zcl_type, value in POWER_LIMIT_ATTRIBUTES:
         cg.add(
             zb.add_attr(
                 cg.TemplateArguments(c_type),
@@ -485,6 +484,8 @@ async def _add_power_limit_range(zb):
                 cg.RawExpression("::EZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT"),
                 cg.RawExpression("EZB_ZCL_CLUSTER_SERVER"),
                 attr_id,
+                0,
+                cg.RawExpression(zcl_type),
                 0,
                 value,
             )

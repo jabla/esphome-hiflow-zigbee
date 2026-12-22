@@ -7,7 +7,6 @@ Upgrade client of esp-zigbee-lib, which ESPHome does not expose. How to use it w
 ```yaml
 zigbee_ota:
   # all optional
-  endpoint: 1                # endpoint for the OTA Upgrade client cluster
   manufacturer_code: 0x131B  # Espressif
   image_type: 0x4846         # one per board
   label: my-board            # names the build in the OTA file and the update notes
@@ -16,9 +15,8 @@ zigbee_ota:
   tx_power: 20               # dBm; unset keeps the stack default
 ```
 
-- `endpoint`: any endpoint that the zigbee codegen creates; 1 exists as soon as there is one
-  Zigbee sensor. Adding the cluster to a bridge that is already paired needs a re-interview
-  (ZHA: *Reconfigure*, then reload the integration).
+- The OTA Upgrade client cluster sits on the first endpoint. Adding it to a node that is
+  already paired needs a re-interview (ZHA: *Reconfigure*, then reload the integration).
 - `manufacturer_code`, `image_type`: must match the OTA file; `tools/make_zigbee_ota.py` takes
   them, and the file version, from `zigbee_ota.json` in the build directory. The coordinator
   offers an image to every device with the same pair, so give each board its own image type.
@@ -52,11 +50,7 @@ What it does:
   ESPHome no longer marks the image valid at boot; this component does, after the OTA server
   answered a Query Next Image. An image that crashes before that is replaced by the previous
   one at the next boot. The bootloader only changes with a USB flash.
-- It needs esp-zigbee-lib 2.0.5 or newer (ESPHome 2026.11 asks for it) and refuses older ones.
-  2.0.4 crashes when the client finishes an upgrade: it sends a packet that
-  was never set up and fails an assert. 2.0.5 fixed that. It also starts in about a second
-  where 2.0.4 took 30 s to 2 minutes: 2.0.4 reads every stored reporting entry once per
-  endpoint (each read a walk through the whole NVS) and writes them all again at every boot.
+- It needs esp-zigbee-lib 2.0.5 or newer. Older ones crash at the end of an upgrade.
 - After the upgrade finished the component reboots into the new image, 2 seconds later or
   after the delay the server asked for. An upgrade that stops between the selection of the
   image and the finish puts the running image back as the boot image.

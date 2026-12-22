@@ -1,14 +1,13 @@
 """Power saving for ESPHome's zigbee component on the ESP32-C6 and ESP32-H2.
 
 With ESPHome's `zigbee: sleepy: true` the node is a sleepy end device
-(receiver off while idle, it polls its parent every `polling_interval`). This
-component then lets the chip go to light sleep whenever every task is idle
-(ESP-IDF power management with tickless idle), with the 802.15.4 radio and the
-BLE controller sleeping as well. The parent holds messages for a sleepy child
-for about 7.5 s, so the poll interval has to stay below that or commands from
-the coordinator get lost. After a request sent to the node it polls every
-50 ms for `request_poll_window`, so an interview does not wait a poll per
-request. `loop_interval` also works without it.
+(receiver off while idle, it polls its parent every `polling_interval`).
+ESPHome's power management lets the chip light-sleep while every task is idle.
+This component lets the BLE controller sleep as well. The parent holds messages
+for a sleepy child for about 7.5 s, so the poll interval has to stay below that
+or commands from the coordinator get lost. After a request sent to the node it
+polls every 50 ms for `request_poll_window`, so an interview does not wait a
+poll per request.
 
 The light-sleep callbacks of ESP-IDF count the time actually slept; `slept_ms()`
 gives the running total, so a template sensor can report the share of time
@@ -21,7 +20,7 @@ joins then). A board that ran a sleepy image and then gets an image without
 this component, a rollback included, keeps its receiver off until it is
 paired again.
 
-GPIO outputs float while the chip sleeps (see to_code below); `keep_pins`
+GPIO outputs float in light sleep (ESP-IDF isolates every pad). `keep_pins`
 keeps their level.
 
 In light sleep the USB port goes down. After a start with a USB host (a
@@ -89,7 +88,6 @@ BINDING_TABLE_SPARE = 8
 SLEEPY_DEFAULTS = {
     CONF_AWAKE_AFTER_BOOT: "3min",
     CONF_AWAKE_ON_USB: True,
-    CONF_POWER_DOWN_PERIPHERALS: False,
     CONF_SLEEP_DEBUG: False,
     CONF_BLE_SLEEP_CLOCK: "xtal",
     CONF_REQUEST_POLL_WINDOW: "10s",
@@ -107,13 +105,6 @@ POLL_INTERVAL_MIN_MS = 1000
 POLL_INTERVAL_MAX_MS = 7000
 # ESPHome's poll interval without polling_interval (zigbee_esp32.py).
 ZIGBEE_POLL_INTERVAL_MS = 3000
-# The main loop waits up to this long without feeding the 5 s task watchdog
-# (ESPHome feeds it at most once a second); while something keeps the chip
-# awake that wait counts in real time, so stay well below.
-LOOP_INTERVAL = cv.All(
-    cv.positive_time_period_milliseconds,
-    cv.Range(min=cv.TimePeriod(milliseconds=16), max=cv.TimePeriod(seconds=3)),
-)
 
 
 def _timer_guard_option(config):
@@ -126,12 +117,8 @@ def _timer_guard_option(config):
 CONFIG_FIELDS = {
     CONF_AWAKE_AFTER_BOOT: cv.positive_time_period_milliseconds,
     CONF_AWAKE_ON_USB: cv.boolean,
-    # Power the digital peripherals down in light sleep (about 180 down to
-    # 35 uA for the chip, datasheet). ESP-IDF only does it while every
-    # peripheral in use can restore its state; otherwise it stays on.
-    CONF_POWER_DOWN_PERIPHERALS: cv.boolean,
     # Counts the light sleeps that powered the peripherals down
-    # (sleeps_pd_top()), to check the option above without a meter.
+    # (sleeps_pd_top()).
     CONF_SLEEP_DEBUG: cv.boolean,
     # The BLE controller's clock in light sleep. "xtal" (ESP-IDF's default
     # without a 32 kHz crystal) keeps the 40 MHz crystal running, and on
@@ -153,13 +140,13 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(ZigbeePower),
             cv.GenerateID(CONF_ZIGBEE_ID): cv.use_id(ZigbeeComponent),
-            # Both live in ESPHome's zigbee component now.
+            # Moved to ESPHome.
             cv.Optional(CONF_SLEEPY): cv.invalid("moved to the zigbee component as zigbee: sleepy"),
             cv.Optional(CONF_POLL_INTERVAL): cv.invalid("moved to the zigbee component as zigbee: polling_interval"),
-            # ESPHome's main loop interval (16 ms by default); every round
-            # wakes the chip, scheduled work still runs on time. 1 s by
-            # default with sleepy: true, ESPHome's own otherwise.
-            cv.Optional(CONF_LOOP_INTERVAL): LOOP_INTERVAL,
+            cv.Optional(CONF_LOOP_INTERVAL): cv.invalid("moved to ESPHome's core as esphome: loop_interval"),
+            cv.Optional(CONF_POWER_DOWN_PERIPHERALS): cv.invalid(
+                "moved to power_management: - platform: esp32_power_management"
+            ),
             **{cv.Optional(key): validator for key, validator in CONFIG_FIELDS.items()},
             # A button that wakes the chip from light sleep. Its presses are
             # counted in an interrupt, so a short one is not lost while the
@@ -193,10 +180,7 @@ CONFIG_SCHEMA = cv.All(
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
-    # Hooks into the stack the way ZigbeeComponent sets it up since 2026.10
-    # (see attach_to_stack() in zigbee_power.cpp); built and tested with the
-    # bridge's minimum, 2026.11.
-    cv.require_esphome_version(2026, 11, 0),
+    cv.require_esphome_version(2026, 12, 0),
     only_on_variant(supported=[VARIANT_ESP32C6, VARIANT_ESP32H2], msg_prefix="zigbee_power"),
     _timer_guard_option,
 )
@@ -209,6 +193,12 @@ def _final_validate(config):
         if unused:
             _LOGGER.warning("zigbee_power: %s only act with zigbee: sleepy: true", ", ".join(unused))
         return config
+    pm = fv.full_config.get().get("power_management", [])
+    if not any(p.get("platform") == "esp32_power_management" and p.get("enable_light_sleep") for p in pm):
+        raise cv.Invalid(
+            "zigbee_power with zigbee: sleepy: true needs light sleep: power_management: "
+            "- platform: esp32_power_management, enable_light_sleep: true"
+        )
     poll = zigbee.get(CONF_POLLING_INTERVAL)
     if poll is not None and not POLL_INTERVAL_MIN_MS <= poll.total_milliseconds <= POLL_INTERVAL_MAX_MS:
         raise cv.Invalid(f"zigbee: polling_interval must be 1s to 7s with sleepy: true and zigbee_power, not {poll}")
@@ -237,20 +227,15 @@ async def to_code(config):
     if sleepy:
         for key, default in SLEEPY_DEFAULTS.items():
             config.setdefault(key, CONFIG_FIELDS[key](default))
-        config.setdefault(CONF_LOOP_INTERVAL, LOOP_INTERVAL("1s"))
     zb = await cg.get_variable(config[CONF_ZIGBEE_ID])
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_zigbee(zb))
     # zigbee_ota tells this component about a firmware update.
     cg.add_define("USE_ZIGBEE_POWER")
-    # Since ESPHome 2026.10 ZigbeeComponent::setup() sets the stack up and
-    # starts its task in one go. This component goes in on the way, when
-    # ESPHome adds its signal handler; see attach_to_stack() in zigbee_power.cpp.
+    # Our way into the stack, see attach_to_stack() in zigbee_power.cpp.
     cg.add_build_flag("-Wl,--wrap=ezb_app_signal_add_handler")
     cg.add(var.set_binding_table_size(_binding_table_size(config)))
-    if CONF_LOOP_INTERVAL in config:
-        cg.add(var.set_loop_interval(config[CONF_LOOP_INTERVAL]))
     if button := config.get(CONF_WAKE_BUTTON):
         pin = await cg.gpio_pin_expression(button[CONF_PIN])
         cg.add(var.set_wake_button(pin))
@@ -286,21 +271,9 @@ async def to_code(config):
         # and ieee802154 links it privately; only BLE (bt -> esp_wifi -> esp_phy) puts the
         # headers on the include path, so a build without BLE needs this.
         include_builtin_idf_component("esp_phy")
-        # The set of Espressif's light_sleep_end_device example, without the
-        # flash power-down. In every light sleep ESP-IDF switches all pads to
-        # their sleep setting (isolated: no output, no pull), with or without
-        # the peripheral power-down: GPIO outputs float while the chip sleeps.
-        # The XIAO's RF switch does not mind (the radio sleeps too); a pin
-        # that must hold its level (a backlight, a display's reset line)
-        # goes into keep_pins.
-        add_idf_sdkconfig_option("CONFIG_PM_ENABLE", True)
-        add_idf_sdkconfig_option("CONFIG_FREERTOS_USE_TICKLESS_IDLE", True)
-        add_idf_sdkconfig_option("CONFIG_IEEE802154_SLEEP_ENABLE", True)
-        add_idf_sdkconfig_option("CONFIG_ESP_PHY_MAC_BB_PD", True)
+        # The BLE controller's sleep and the callbacks behind slept_ms().
         add_idf_sdkconfig_option("CONFIG_BT_LE_SLEEP_ENABLE", True)
         add_idf_sdkconfig_option("CONFIG_PM_LIGHT_SLEEP_CALLBACKS", True)
-        if config[CONF_POWER_DOWN_PERIPHERALS]:
-            add_idf_sdkconfig_option("CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP", True)
         if config[CONF_BLE_SLEEP_CLOCK] == "rc":
             add_idf_sdkconfig_option("CONFIG_BT_LE_LP_CLK_SRC_MAIN_XTAL", False)
             add_idf_sdkconfig_option("CONFIG_BT_LE_LP_CLK_SRC_DEFAULT", True)

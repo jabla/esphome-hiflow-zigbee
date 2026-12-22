@@ -2,7 +2,7 @@
 component on the ESP32-C6 and ESP32-H2.
 
 ESPHome's zigbee component has no OTA. This adds the OTA Upgrade client cluster
-(0x0019) of esp-zigbee-lib to one endpoint, writes the received image into the
+(0x0019) of esp-zigbee-lib to the first endpoint, writes the received image into the
 free app slot and boots it. The coordinator acts as the OTA server and serves
 a file made by tools/make_zigbee_ota.py (tested with ZHA and Zigbee2MQTT).
 
@@ -33,6 +33,8 @@ import subprocess
 import esphome.codegen as cg
 from esphome.components.esp32 import add_idf_component, add_idf_sdkconfig_option
 from esphome.components.zigbee.const import ZigbeeComponent
+from esphome.components.zigbee.const_esp32 import ROLE
+from esphome.components.zigbee.zigbee_ep_esp32 import add_clusters_to_first_ep, get_first_ep_num
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, __version__ as ESPHOME_VERSION
 from esphome.core import CORE, EsphomeError
@@ -62,9 +64,7 @@ CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(ZigbeeOta),
         cv.GenerateID(CONF_ZIGBEE_ID): cv.use_id(ZigbeeComponent),
-        # Any endpoint that ESPHome's zigbee codegen creates; 1 always exists
-        # once there is one Zigbee sensor.
-        cv.Optional(CONF_ENDPOINT, default=1): cv.int_range(min=1, max=240),
+        cv.Optional(CONF_ENDPOINT): cv.invalid("the OTA Upgrade client cluster sits on the first endpoint"),
         # Espressif's code, the one esp-zigbee-sdk's examples use. zigpy caps
         # the block size by this code (50 bytes for everyone but a few vendors).
         cv.Optional(CONF_MANUFACTURER_CODE, default=0x131B): cv.hex_uint16_t,
@@ -86,9 +86,15 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_TX_POWER): cv.int_range(min=-24, max=20),
     }
 ).extend(cv.COMPONENT_SCHEMA)
-# ESPHome 2026.11 asks for esp-zigbee-lib 2.0.5, the first version this
-# component works with (zigbee_ota.cpp refuses to build against an older one).
-CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, cv.require_esphome_version(2026, 11, 0))
+
+
+# The zigbee codegen creates the cluster, as for its time platform.
+def _add_cluster(config):
+    add_clusters_to_first_ep([{CONF_ID: "OTA_UPGRADE", ROLE: "CLIENT"}])
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, cv.require_esphome_version(2026, 12, 0), _add_cluster)
 
 
 async def to_code(config):
@@ -96,7 +102,6 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_zigbee(zb))
-    cg.add(var.set_endpoint(config[CONF_ENDPOINT]))
     cg.add(var.set_manufacturer_code(config[CONF_MANUFACTURER_CODE]))
     cg.add(var.set_image_type(config[CONF_IMAGE_TYPE]))
     cg.add(var.set_block_size(config[CONF_BLOCK_SIZE]))
@@ -142,7 +147,7 @@ async def to_code(config):
     # applied against the running app partition.
     add_idf_component(name="espressif/esp_delta_ota", ref="1.1.4")
 
-    CORE.add_job(_add_cluster, var)
+    CORE.add_job(_add_cluster_attributes, var, config, version)
 
 
 def _known_versions(info: Path) -> list[int]:
@@ -184,9 +189,29 @@ def _git_describe() -> str | None:
     return out.stdout.strip() or None
 
 
-# The cluster goes onto an endpoint that the zigbee codegen creates, so it has
-# to come after that code in setup(), and before App.setup() starts the Zigbee
-# task that registers the device.
+# LATE: the cluster must exist. FileOffset 0: the stack compares block offsets
+# with it.
 @coroutine_with_priority(CoroPriority.LATE)
-async def _add_cluster(var):
-    cg.add(var.add_cluster())
+async def _add_cluster_attributes(var, config, version):
+    zb = await cg.get_variable(config[CONF_ZIGBEE_ID])
+    ep = get_first_ep_num()
+    cg.add(var.set_endpoint(ep))
+    for attr_id, c_type, zcl_type, value in (
+        ("EZB_ZCL_ATTR_OTA_UPGRADE_FILE_OFFSET_ID", cg.uint32, "UINT32", 0),
+        ("EZB_ZCL_ATTR_OTA_UPGRADE_CURRENT_FILE_VERSION_ID", cg.uint32, "UINT32", version),
+        ("EZB_ZCL_ATTR_OTA_UPGRADE_MANUFACTURER_ID_ID", cg.uint16, "UINT16", config[CONF_MANUFACTURER_CODE]),
+        ("EZB_ZCL_ATTR_OTA_UPGRADE_IMAGE_TYPE_ID_ID", cg.uint16, "UINT16", config[CONF_IMAGE_TYPE]),
+    ):
+        cg.add(
+            zb.add_attr(
+                cg.TemplateArguments(c_type),
+                ep,
+                cg.RawExpression("EZB_ZCL_CLUSTER_ID_OTA_UPGRADE"),
+                cg.RawExpression("EZB_ZCL_CLUSTER_CLIENT"),
+                cg.RawExpression(attr_id),
+                0,
+                cg.RawExpression(f"EZB_ZCL_ATTR_TYPE_{zcl_type}"),
+                0,
+                value,
+            )
+        )

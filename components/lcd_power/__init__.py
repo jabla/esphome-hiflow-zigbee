@@ -1,6 +1,6 @@
 """Power saving for a small SPI panel next to a sleepy chip (ESP32-C6, ESP32-H2).
 
-Three parts:
+Two parts:
 
 - An output platform for the backlight PWM that keeps running in light sleep.
   ESPHome's `ledc` output clocks the LEDC from the PLL, which stops in light
@@ -13,10 +13,6 @@ Three parts:
   like) driven by ESPHome's `mipi_spi` into its sleep mode (SLPIN) and back
   (SLPOUT). With the backlight off the controller keeps drawing a few mA
   otherwise.
-- `set_status_led()` in lcd_power.h: sets a single WS2812-type RGB LED with the
-  RMT channel enabled only for the frame. ESPHome's esp32_rmt_led_strip keeps
-  its channel enabled, and the power lock that comes with it keeps the chip
-  out of light sleep altogether.
 
 All LEDC timers of the C6 and H2 share one clock source, so this output does
 not mix with ESPHome's `ledc` output.

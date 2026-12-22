@@ -23,10 +23,8 @@
 // ESP-IDF internals this file relies on, checked in the 5.5, 6.0 and 6.1 sources: the 802.15.4
 // driver switches the PHY off with esp_phy_disable() from its interrupt, and phy_get_lock()
 // returns the _lock_t holding the FreeRTOS mutex that esp_phy_enable()/esp_phy_disable() take.
-// esp-zigbee-lib 2.0.4 and ESP-IDF 5.5.5 never switch the 802.15.4 radio on where it cannot
-// block; nb_enable shows it if a newer version does. esp-zigbee-lib 2.0.5 has the same radio
-// code (esp_zigbee_plat_radio and esp_zigbee_sleep, the only callers of the driver and the PHY,
-// are byte for byte the same on the C6 and the H2).
+// The 802.15.4 radio is never switched on where it cannot block (checked with esp-zigbee-lib
+// 2.0.5 and ESP-IDF 5.5.5). nb_enable counts it if another version does.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0)
 #warning "phy_guard: not checked against this ESP-IDF version, see phy_guard.cpp"
 #endif

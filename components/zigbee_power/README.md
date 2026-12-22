@@ -5,17 +5,23 @@ sleepy end device, for a bridge on a battery or one that should run cooler on ma
 (`hiflow-zb.yaml`) runs with `zigbee: sleepy: true` unless `hiflow_secrets.yaml` says `"false"`.
 
 ```yaml
+esphome:
+  loop_interval: 1s          # every round of the main loop wakes the chip, 16 ms by default
+
 zigbee:
   sleepy: true
   polling_interval: 3s       # optional, 1 s to 7 s with zigbee_power
 
+power_management:            # light sleep, required with sleepy
+  - platform: esp32_power_management
+    enable_light_sleep: true
+    min_frequency: 80MHz     # keeps the clock, the crystal's 40 MHz by default
+
 zigbee_power:
   # all optional
   request_poll_window: 10s   # 0 s (off) to 60 s
-  loop_interval: 1s          # 16 ms to 3 s
   awake_on_usb: true
   awake_after_boot: 3min    # with awake_on_usb: false
-  power_down_peripherals: false
   ble_sleep_clock: xtal      # or rc
   sleep_debug: false
   wake_button:
@@ -28,8 +34,8 @@ zigbee_power:
 ```
 
 - `zigbee: sleepy` (ESPHome): the node joins as a sleepy end device (receiver off while idle).
-  This component then lets the chip go to light sleep whenever every task is idle, with the
-  802.15.4 radio and the BLE controller sleeping as well.
+  ESPHome's power management then lets the chip light-sleep whenever every task is idle, the
+  802.15.4 radio included. This component lets the BLE controller sleep as well.
 - `zigbee: polling_interval` (ESPHome, 3 s by default): how often the node asks its parent for
   messages. With `sleepy: true` this component takes 1 s to 7 s: the parent keeps a message for
   a sleepy child about 7.5 s, and below 1 s the stack would never notice a lost parent.
@@ -39,19 +45,14 @@ zigbee_power:
   as soon as the answer is out: at a 3 s poll an interview took 7 to 14 minutes, with the window
   about 25 s. Only requests sent to this node count, not broadcasts, not answers and not the
   coordinator's acknowledgements of our reports. `0s` turns it off. Only with `sleepy: true`.
-- `loop_interval`: ESPHome's main loop interval (16 ms by default), 1 s with `sleepy: true`.
-  Every round wakes the chip. Also works without `sleepy`. At most 3 s, because the loop
-  waits that long without feeding the 5 s task watchdog.
 - `awake_on_usb`: started with a USB host (a computer, not a charger), the chip stays awake.
   Logs and a USB flash then work at any time. In light sleep the USB port goes down. `false`
-  lets it sleep there too, for light-sleep tests on a computer. On a battery or a charger the
+  lets it sleep there too, for light-sleep tests on a computer. They also need
+  `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION: n` in `sdkconfig_options`. On a battery or a charger the
   chip sleeps at once. Updates without touching the board go over
   [Zigbee OTA](../zigbee_ota/README.md).
 - `awake_after_boot`: with `awake_on_usb: false`, how long the chip stays awake after a start
   with a USB host, for logs and a USB flash after a press on RESET.
-- `power_down_peripherals`: power the digital peripherals down in light sleep (about 180 down
-  to 35 uA for the chip, datasheet). ESP-IDF only does it while every peripheral in use can
-  restore its state, and BLE with `ble_sleep_clock: xtal` keeps them on.
 - `ble_sleep_clock`: the BLE controller's clock in light sleep. `xtal` keeps the 40 MHz crystal
   running; `rc` lets it sleep, but a BLE connection with a 1 s interval drops every few
   minutes with it. `hiflow_ble`'s `night_ble_off` gets the same saving at night without that.

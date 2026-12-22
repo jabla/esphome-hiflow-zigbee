@@ -17,8 +17,11 @@
 
 esp32:
   variant: esp32h2
+  cpu_frequency: ${cpu_frequency}
 
 substitutions:
+  # The default, also power_management's min_frequency.
+  cpu_frequency: 96MHz
   # Zigbee OTA image type of this board ("H2"), see zigbee_ota: in hiflow-zb.yaml.
   ota_image_type: "0x4832"
   # Sleepy end device (zigbee: in hiflow-zb.yaml), on unless hiflow_secrets.yaml says

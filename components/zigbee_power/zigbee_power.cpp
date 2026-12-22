@@ -473,7 +473,7 @@ uint32_t ZigbeePower::pd_blockers() const {
 #endif
 }
 
-// Our signal handler, the poll interval and the request hook go into the
+// Our signal handler, the binding table size and the request hook go into the
 // stack once it is set up, before it runs. ZigbeeComponent::setup() sets the
 // stack up and starts its task in one go; any Zigbee call before it asserts.
 // In between it adds ESPHome's signal handler: the linker sends that call
@@ -514,7 +514,6 @@ void ZigbeePower::attach_to_stack() {
     return;
   }
 #ifdef USE_ZIGBEE_POWER_SLEEPY
-  ezb_nwk_set_keepalive_interval(s_power->poll_interval_ms());
   // The stack has one slot for this hook: a later registration elsewhere
   // would replace ours, which ends the fast poll after requests.
   if (s_power->request_poll_window_ms() > 0)
@@ -535,7 +534,7 @@ void ZigbeePower::setup() {
     s_joined_rx_on = joined_rx_on != 0;
 
   // Without our part in the stack (see attach_to_stack()) the receiver mode
-  // and the poll would be wrong without a sign, so that fails loudly.
+  // would be wrong without a sign, so that fails loudly.
   this->zb_->add_on_start_callback([this]() {
     if (!s_attached && !this->is_failed()) {
       ESP_LOGE(TAG, "Not in the Zigbee stack: ESPHome no longer adds its signal handler the way this "
@@ -545,15 +544,6 @@ void ZigbeePower::setup() {
   });
 
 #ifdef USE_ZIGBEE_POWER_SLEEPY
-  esp_pm_config_t pm = {
-      .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-      .min_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-      .light_sleep_enable = true,
-  };
-  esp_err_t err = esp_pm_configure(&pm);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Power management: %s", esp_err_to_name(err));
-  }
 #ifdef USE_ZIGBEE_POWER_SLEEP_DEBUG
   esp_sleep_set_sleep_context(&s_sleep_ctx);
   // What keeps the peripherals powered in light sleep: the four domain checks
@@ -566,7 +556,7 @@ void ZigbeePower::setup() {
 #endif
   static esp_pm_sleep_cbs_register_config_t cbs = {};
   cbs.exit_cb = on_light_sleep_exit;
-  err = esp_pm_light_sleep_register_cbs(&cbs);
+  esp_err_t err = esp_pm_light_sleep_register_cbs(&cbs);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Light-sleep callback: %s", esp_err_to_name(err));
   }
@@ -591,11 +581,6 @@ void ZigbeePower::setup() {
     }
   }
 #endif
-  // ESPHome's main loop runs the components every 16 ms by default and wakes
-  // the chip for it; scheduled work still runs on time.
-  if (this->loop_interval_ms_ > 0)
-    App.set_loop_interval(this->loop_interval_ms_);
-
   if (this->button_pin_ != nullptr)
     this->setup_button_();
   // Again once every component is set up, in case one set its pins up anew.

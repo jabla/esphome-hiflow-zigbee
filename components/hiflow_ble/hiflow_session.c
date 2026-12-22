@@ -1165,7 +1165,7 @@ void hiflow_session_tick(hiflow_session_t *s, int64_t now_ms)
 
                 request_data(s, now_ms);
                 /* The round counts from when it was due: the caller ticks
-                   only now and then (once a second on a sleepy bridge), and
+                   only now and then (once a second on the bridge), and
                    counting from the late start let the cadence drift by half
                    a tick per round. Only for a tick up to half an interval
                    late: after a longer stall the next round, due an interval

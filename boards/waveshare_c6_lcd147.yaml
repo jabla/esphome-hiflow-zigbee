@@ -43,9 +43,11 @@ esp32:
   variant: esp32c6
   # Half the default 160 MHz: the bridge mostly waits for the radio, and the
   # chip runs much cooler.
-  cpu_frequency: 80MHZ
+  cpu_frequency: ${cpu_frequency}
 
 substitutions:
+  # Also power_management's min_frequency.
+  cpu_frequency: 80MHz
   # Zigbee OTA image type of this board ("HW"), see zigbee_ota: in hiflow-zb.yaml.
   ota_image_type: "0x4857"
   # Brightness of the overview by day, in percent.
@@ -67,18 +69,30 @@ spi:
 # The board definition does not drive the backlight (GPIO22), so the panel would
 # stay dark. It runs through LEDC PWM: the backlight is the board's largest
 # load. 20 kHz is above what a camera or the eye picks up as flicker. lcd_power
-# clocks the PWM so that it keeps running while the chip light-sleeps. Tied to
-# the display, no Home Assistant entity (on the ESP32 only sensors and binary
-# sensors become Zigbee endpoints, and the button below is internal).
+# clocks the PWM so that it keeps running while the chip light-sleeps.
 output:
   - platform: lcd_power
     id: lcd_backlight
     pin: GPIO22
     frequency: 20kHz
 
+# Glows red at night with lcd_night "glow".
+light:
+  - platform: esp32_rmt_led_strip
+    id: board_led
+    pin:
+      number: GPIO8
+      ignore_strapping_warning: true
+    num_leds: 1
+    chipset: WS2812
+    channel_colors: RGB
+    internal: true
+    default_transition_length: 0s
+    restore_mode: ALWAYS_OFF
+
 # The BOOT button: counted in an interrupt, so a press reaches the panel even
-# while the main loop waits (sleepy: its loop runs once a second) and wakes a
-# sleeping chip. Internal, no Zigbee endpoint.
+# while the main loop waits its loop_interval. Wakes a sleeping chip. Internal,
+# no Zigbee endpoint.
 zigbee_power:
   wake_button:
     pin:
@@ -226,14 +240,15 @@ script:
             id(lcd_backlight).set_level(level);
             if (mode == 1)
               lcd_power::set_panel_sleep(id(on_board_lcd), true);
-            // The RGB LED on GPIO8 (WS2812, R G B order), set once per
-            // change: not ESPHome's esp32_rmt_led_strip, whose channel keeps
-            // the chip from light-sleeping. Red 9 of 255 is the glow the
-            // light's gamma curve made of 30 % brightness before.
-            if (mode == 1 && night_mode == "glow")
-              lcd_power::set_status_led(8, 9, 0, 0);
-            else
-              lcd_power::set_status_led(8, 0, 0, 0);
+            if (mode == 1 && night_mode == "glow") {
+              auto call = id(board_led).turn_on();
+              call.set_rgb(1.0f, 0.0f, 0.0f);
+              // About 3 % of full power after the gamma curve.
+              call.set_brightness(0.3f);
+              call.perform();
+            } else {
+              id(board_led).turn_off().perform();
+            }
             id(lcd_mode) = mode;
             id(lcd_dirty) = true;
           }

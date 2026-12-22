@@ -2,7 +2,7 @@
 
 ## What you need
 
-- ESPHome **2026.11.0** or newer
+- ESPHome **2026.12.0** or newer
 - Python 3 for the helper scripts
 
 ## Quick start

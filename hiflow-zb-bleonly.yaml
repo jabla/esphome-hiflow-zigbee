@@ -12,6 +12,8 @@
 esphome:
   name: hiflow-zb
   friendly_name: hiflow-zb
+  # Every round wakes a sleeping chip. Timers still run on time.
+  loop_interval: 1s
 
 # The chip variant (esp32c6, esp32h2) and its clock come from boards/<board>.yaml.
 esp32:
@@ -121,6 +123,13 @@ hiflow_ble:
   night_ble_off: 2min
 
 zigbee_power: !remove
+
+# Light sleep with sleepy, at the board's clock instead of the crystal's.
+power_management:
+  - platform: esp32_power_management
+    enable_light_sleep: ${sleepy}
+    min_frequency: ${cpu_frequency}
+    power_down_peripherals: false
 
 sensor:
   # ---------- HiFlow Pro (BLE, hiflow_ble) ----------
